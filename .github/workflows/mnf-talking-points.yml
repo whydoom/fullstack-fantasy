@@ -143,6 +143,7 @@ jobs:
           python byes.py --league adn > /dev/null
           python plays_export.py --league adn > /dev/null
           python matchups_export.py --league adn > /dev/null
+          python schedule_export.py --league adn > /dev/null   # the weeks after this one, for the playoff picture's stakes
 
       - name: Talking points
         if: steps.gate.outputs.go == 'true'
