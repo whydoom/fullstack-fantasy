@@ -7,11 +7,12 @@
 -- laterals (a pitch after the catch credits the second carrier, not the receiver).
 -- Returns the offending player-weeks; passes when empty.
 --
--- Left out: a player the week's play-by-play never names as passer, rusher, receiver
--- or lateral carrier. nflverse keeps one lateral carrier per play, so in a long
--- lateral chain the middle carriers exist only in the box score (2026 week 10, SF at
--- DAL, last play: Cooper Beebe's -6 yards on the second of five laterals). No play can
--- credit him, so the miss is nflverse's, not a play crediting the wrong player.
+-- Left out: the players of a team, for a week, in which it ran a play with two or more
+-- laterals. nflverse keeps one lateral carrier per play (the last one, with the
+-- chain's final run), so the middle carriers' yards exist only in the box score and
+-- no play can split them: 2026 week 10, SF at DAL, last play (five laterals; Cooper
+-- Beebe's -6 yards) and week 12, CHI at DET, last play (St. Brown, J. Williams, Gibbs,
+-- Goff, Gibbs). The miss is nflverse's, not a play crediting the wrong player.
 
 with weights as (
 
@@ -30,20 +31,19 @@ plays as (
 
 ),
 
-named as (
+lateral_chains as (
 
-    select distinct season, week, player_id
+    -- (season, week, team) that ran a play with two or more laterals
+    select distinct season, week, offense_team as team_abbr
     from {{ ref('stg_nflverse__pbp') }}
-    unpivot (player_id for role in (passer_player_id, rusher_player_id, receiver_player_id,
-                                     lateral_rusher_player_id, lateral_receiver_player_id))
-    where player_id is not null
+    where len(play_description) - len(replace(play_description, 'Lateral to', '')) >= 2 * len('Lateral to')
 
 ),
 
 box as (
 
     select
-        w.league, s.player_id, s.season, s.week,
+        w.league, s.player_id, s.season, s.week, s.team_abbr,
           coalesce(s.passing_yards, 0) * w.pass_yd + coalesce(s.passing_tds, 0) * w.pass_td
         + coalesce(s.rushing_yards, 0) * w.rush_yd + coalesce(s.rushing_tds, 0) * w.rush_td
         + coalesce(s.receiving_yards, 0) * w.rec_yd + coalesce(s.receptions, 0) * w.reception
@@ -58,6 +58,7 @@ box as (
 select box.league, box.player_id, box.season, box.week,
        round(box.pts, 2) as box_points, round(coalesce(plays.pts, 0), 2) as play_points
 from box
-join named using (player_id, season, week)
 left join plays using (league, player_id, season, week)
-where abs(coalesce(plays.pts, 0) - box.pts) >= 0.05
+where not exists (select 1 from lateral_chains c
+                  where c.season = box.season and c.week = box.week and c.team_abbr = box.team_abbr)
+  and abs(coalesce(plays.pts, 0) - box.pts) >= 0.05
