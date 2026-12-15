@@ -192,33 +192,90 @@ def lineup_slots(client, season):
 
 
 def optimal_score(players, slots):
-    """Best score the roster could have produced under the slot rules.
+    """Best score the roster could have produced under the slot rules, exactly.
 
-    Fills the most constrained slots first, then the flexible ones, taking the
-    highest scorer still available at each step. With a single FLEX over
-    RB/WR/TE this is exact: the flex simply takes the best leftover.
+    An assignment problem (players to slots, each player once, each slot type up to
+    its count), solved as a min-cost flow, so a player eligible in two groups (a
+    WR who also plays CB, eligible at WR, FLEX and IDP) goes wherever the lineup
+    gains most; a greedy fill can park him in the scarce slot and leave a better
+    lineup unbuilt. Then, among the chosen players, a FLEX never holds someone who
+    outscored a starter at a slot he could also fill: the best at each position sit
+    in its own slots, the leftovers in the FLEX (the split the site's bands use).
+    Ties go to the earlier slot in `slots` and the earlier player in `players`.
     """
-    pool = {pid: d for pid, d in players.items()}
-    # fewest eligible players first, so a scarce slot is not starved by a flex
-    order = sorted(slots, key=lambda sc: sum(
-        1 for d in pool.values() if sc[0] in d["slots"]))
+    slots = [(sid, int(n)) for sid, n in slots if int(n) > 0]
+    pids = list(players)
+    P, S = len(pids), len(slots)
+    src, sink = 0, P + S + 1
+    graph = [[] for _ in range(P + S + 2)]
 
-    total, used = 0.0, set()
-    lineup = []
-    for slot_id, count in order:
-        for _ in range(count):
-            best, best_pts = None, None
-            for pid, d in pool.items():
-                if pid in used or slot_id not in d["slots"]:
+    def edge(a, b, cap, cost):
+        graph[a].append([b, cap, cost, len(graph[b])])
+        graph[b].append([a, 0, -cost, len(graph[a]) - 1])
+
+    for i, pid in enumerate(pids):
+        edge(src, 1 + i, 1, 0)
+        for k, (sid, _) in enumerate(slots):
+            if sid in players[pid]["slots"]:
+                # cents, negated: a cheaper path is more points
+                edge(1 + i, 1 + P + k, 1, -int(round(float(players[pid]["pts"] or 0.0) * 100)))
+    for k, (_, n) in enumerate(slots):
+        edge(1 + P + k, sink, n, 0)
+
+    # successive shortest paths (Bellman-Ford; tiny graph) until every slot that can
+    # be filled is: a min-cost max-flow, so, as before, no slot is left empty while
+    # an eligible player sits (even one who scored below zero)
+    while True:
+        dist = [None] * len(graph)
+        prev = [None] * len(graph)
+        dist[src] = 0
+        for _ in range(len(graph)):
+            changed = False
+            for a in range(len(graph)):
+                if dist[a] is None:
                     continue
-                if best_pts is None or d["pts"] > best_pts:
-                    best, best_pts = pid, d["pts"]
-            if best is None:
-                continue
-            used.add(best)
-            total += best_pts
-            lineup.append((slot_id, best, best_pts))
-    return round(total, 2), lineup
+                for ei, (b, cap, cost, _) in enumerate(graph[a]):
+                    if cap > 0 and (dist[b] is None or dist[a] + cost < dist[b]):
+                        dist[b], prev[b] = dist[a] + cost, (a, ei)
+                        changed = True
+            if not changed:
+                break
+        if dist[sink] is None:
+            break
+        b = sink
+        while b != src:
+            a, ei = prev[b]
+            graph[a][ei][1] -= 1
+            rb = graph[a][ei][3]
+            graph[b][rb][1] += 1
+            b = a
+
+    seat = {}
+    for i, pid in enumerate(pids):
+        for b, cap, cost, _ in graph[1 + i]:
+            if 1 + P <= b <= P + S and cap == 0 and cost <= 0:
+                seat[pid] = slots[b - 1 - P][0]
+
+    # the best at a position in its own slot: swap a FLEX-type slot (one whose
+    # eligible players span positions) with a narrower slot when that puts the
+    # higher scorer in the narrower slot
+    width = {sid: sum(1 for d in players.values() if sid in d["slots"]) for sid, _ in slots}
+    pts = {pid: float(players[pid]["pts"] or 0.0) for pid in pids}
+    changed = True
+    while changed:
+        changed = False
+        for p in seat:
+            for q in seat:
+                sp, sq = seat[p], seat[q]
+                if (sp != sq and width[sp] > width[sq] and pts[p] > pts[q]
+                        and sq in players[p]["slots"] and sp in players[q]["slots"]):
+                    seat[p], seat[q] = sq, sp
+                    changed = True
+
+    order = {sid: k for k, (sid, _) in enumerate(slots)}
+    lineup = sorted(((seat[pid], pid, pts[pid]) for pid in pids if pid in seat),
+                    key=lambda t: (order[t[0]], -t[2]))
+    return round(sum(t[2] for t in lineup), 2), lineup
 
 
 def team_directory(client, season):
