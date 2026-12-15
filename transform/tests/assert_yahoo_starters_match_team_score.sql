@@ -7,6 +7,8 @@
 -- fct_matchup.team_points IS that sum, the comparison now lives in
 -- assert_yahoo_reported_score_matches_starters.sql, against the scoreboard's own
 -- reported figure, as a warning (Yahoo's API can disagree with itself).
+-- In the playoffs a team that is out (no consolation game) still has a roster but no
+-- matchup; that is not a gap, so roster rows without a matchup in a playoff week pass.
 -- Returns the team-weeks missing on either side.
 
 with started as (
@@ -22,6 +24,14 @@ official as (
     select league_key, week, team_id, is_final
     from {{ ref('fct_matchup') }}
 
+),
+
+playoff_weeks as (
+
+    select distinct league_key, week
+    from {{ ref('fct_matchup') }}
+    where is_playoffs
+
 )
 
 select
@@ -35,5 +45,8 @@ full outer join started as s
     on  s.league_key = o.league_key
     and s.week       = o.week
     and s.team_id    = o.team_id
-where o.team_id is null
+left join playoff_weeks as p
+    on  p.league_key = s.league_key
+    and p.week       = s.week
+where (o.team_id is null and p.week is null)
    or (o.is_final and s.team_id is null)
